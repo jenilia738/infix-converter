@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Infix Converter in 3D</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#0a1220;--ink:#e8eefc;--dim:#8fa0c4;--pan:rgba(10,18,32,.82);--line:#26365a;--amb:#f5c518;--bad:#ff6b7a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:'Space Grotesk',system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+.p{position:fixed;left:8px;right:8px;background:var(--pan);border:1px solid var(--line);border-radius:10px;padding:8px 10px;backdrop-filter:blur(6px)}
+#top{top:calc(env(safe-area-inset-top,0px) + 6px)}
+#bot{bottom:calc(env(safe-area-inset-bottom,0px) + 6px)}
+#ph{font-weight:700;font-size:15px;color:var(--amb);margin-bottom:6px}
+.r{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+input[type=text]{flex:1;min-width:120px;background:#0e1a30;border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:7px 9px;font:600 15px 'Space Grotesk',monospace}
+button,select{background:#16264a;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 11px;font:600 14px 'Space Grotesk',sans-serif}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--amb)}
+button.go{background:var(--amb);color:#14110a;border-color:var(--amb)}
+.chip{padding:3px 8px;font-size:12px;color:var(--dim)}
+#cap{font-size:14px;line-height:1.35;margin-bottom:4px}
+#inf{font:600 12.5px ui-monospace,Menlo,monospace;color:#9fe8c8;white-space:pre-wrap;margin-bottom:6px;overflow-wrap:anywhere}
+#err{display:none;color:var(--bad);font:600 13px ui-monospace,Menlo,monospace;white-space:pre;margin-top:6px;overflow-x:auto}
+input[type=range]{flex:1;min-width:90px;accent-color:#f5c518}
+</style></head><body>
+<canvas id="c"></canvas>
+<div class="p" id="top">
+ <div id="ph">Type an infix expression</div>
+ <div class="r"><input type="text" id="ex" value="-a+b*(c-d)^2" aria-label="Infix expression" autocomplete="off" spellcheck="false"><button class="go" id="go">Show in 3D</button></div>
+ <div class="r" style="margin-top:5px"><span class="chip">Try:</span>
+  <button class="chip" data-e="{a+[b*c]}/d">{a+[b*c]}/d</button><button class="chip" data-e="2^-3">2^-3</button><button class="chip" data-e="x1*(y+25)%4">x1*(y+25)%4</button><button class="chip" data-e="(a+b]">(a+b] invalid</button></div>
+ <div id="err"></div>
+</div>
+<div class="p" id="bot">
+ <div id="cap"></div><div id="inf"></div>
+ <div class="r"><button id="pv" aria-label="Previous step">Back</button><button class="go" id="pl">Pause</button><button id="nx" aria-label="Next step">Next</button><button id="rs">Restart</button>
+ <select id="sp" aria-label="Speed"><option value="2">0.5x</option><option value="1" selected>1x</option><option value="0.5">2x</option></select>
+ <input type="range" id="sl" min="0" max="0" value="0" aria-label="Progress"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=i=>document.getElementById(i);
+const isO=c=>'({['.includes(c),isC=c=>')}]'.includes(c),isOp=c=>'+-*/%^'.includes(c);
+const OPN={')':'(','}':'{',']':'['};
+const pr=c=>c=='^'?4:c=='~'?3:'*/%'.includes(c)?2:1, ra=c=>c=='^'||c=='~', sop=c=>'+-*/%^~'.includes(c);
+const ERR=(pos,err)=>({err,pos});
+const CB='#2f9bff',CO='#e0457b',CK='#7c5cff',CG='#2ecc8f',CY='#f5c518',CD='#3a4a6b';
+
+/* ---------- tokenizer + validator (same rules as the C program) ---------- */
+function parse(s){
+ const t=[];let i=0;
+ while(i<s.length){const c=s[i];
+  if(/\s/.test(c)){i++;continue}
+  if(/[A-Za-z0-9]/.test(c)){let j=i;while(j<s.length&&/[A-Za-z0-9]/.test(s[j]))j++;t.push({x:s.slice(i,j),k:'n',p:i});i=j}
+  else if(isOp(c)||isO(c)||isC(c)){t.push({x:c,k:isOp(c)?'o':isO(c)?'(':')',p:i});i++}
+  else return ERR(i,`illegal character '${c}'`)}
+ if(!t.length)return ERR(0,'empty expression');
+ let want=1;const st=[];
+ for(let i=0;i<t.length;i++){const q=t[i],c=q.x;
+  if(q.k=='n'){if(!want)return ERR(q.p,`missing operator before operand '${c}'`);want=0}
+  else if(q.k=='('){if(!want)return ERR(q.p,`missing operator before '${c}'`);st.push(q);want=1}
+  else if(q.k=='o'){if(want){if(c=='-'||c=='+'){q.k='u';continue}return ERR(q.p,`operator '${c}' has no valid left operand`)}want=1}
+  else{if(want)return ERR(q.p,i&&t[i-1].k=='('?'empty brackets - nothing inside':'operator is missing its right operand');
+   if(!st.length)return ERR(q.p,`'${c}' has no matching '${OPN[c]}'`);
+   if(st.pop().x!=OPN[c])return ERR(q.p,`bracket type mismatch at '${c}'`);want=0}}
+ if(want)return ERR(s.length,'expression ends with an operator');
+ if(st.length){const q=st[st.length-1];return ERR(q.p,`bracket '${q.x}' is never closed`)}
+ return{toks:t};
+}
+
+/* ---------- frame builders: each frame = full scene description ---------- */
+function convFrames(T){
+ const n=T.length,sp=Math.min(1.15,10/n),x0=-(n-1)*sp/2,sx=x0-1.6,F=[];
+ const lab=i=>T[i].k=='u'?(T[i].x=='-'?'~':null):T[i].x;
+ const tp=i=>[x0+i*sp,3.2];
+ let st=[],out=[];
+ const snap=(cur,cap,tag)=>{
+  const it=[];
+  T.forEach((q,i)=>it.push({id:'t'+i,label:q.x,color:i==cur?CY:CD,x:x0+i*sp,y:3.2,s:.7}));
+  st.forEach((i,k)=>it.push({id:'m'+i,label:lab(i),color:'({['.includes(lab(i))?CK:CO,x:sx,y:-.9+k*.8,s:.75,fx:tp(i)[0],fy:tp(i)[1]}));
+  out.forEach((i,k)=>it.push({id:'m'+i,label:lab(i),color:CG,x:x0+k*sp,y:-3.3,s:.78,fx:tp(i)[0],fy:tp(i)[1]}));
+  return{ph:'1 · Infix → Postfix conversion',items:it,cap,info:`Stack  : [ ${st.map(lab).join(' ')} ]\nOutput : ${out.map(lab).join(' ')}`,w:Math.abs(sx)+3.2};
+ };
+ F.push(snap(-1,'Valid expression: brackets balanced, syntax OK. Operands go to the output row, operators wait on the stack.'));
+ T.forEach((q,i)=>{
+  const c=q.x;let cap;
+  if(q.k=='n'){out.push(i);cap=`Operand '${c}' → output`}
+  else if(q.k=='('){st.push(i);cap=`Open bracket '${c}' → push on stack`}
+  else if(q.k==')'){const p=[];while(!'({['.includes(lab(st[st.length-1])))p.push(lab(out[out.push(st.pop())-1]));st.pop();cap=`'${c}' → pop to output: ${p.join(' ')||'nothing'}, then discard the open bracket`}
+  else if(q.k=='u'){if(c=='-'){st.push(i);cap="Unary minus → push '~'"}else cap='Unary plus → ignored'}
+  else{const p=[];while(st.length&&sop(lab(st[st.length-1]))&&(pr(lab(st[st.length-1]))>pr(c)||(pr(lab(st[st.length-1]))==pr(c)&&!ra(c))))p.push(lab(out[out.push(st.pop())-1]));
+   st.push(i);cap=p.length?`Operator '${c}': pop ${p.join(' ')} (higher or equal precedence), then push '${c}'`:`Operator '${c}' → push on stack`}
+  F.push(snap(i,cap));});
+ const p=[];while(st.length)p.push(lab(out[out.push(st.pop())-1]));
+ const post=out.map(lab);
+ F.push(snap(-1,`End of input → pop remaining: ${p.join(' ')||'nothing'}. Postfix: ${post.join(' ')}`));
+ return{F,post};
+}
+
+function evalFrames(post){
+ const n=post.length,sp=Math.min(1.15,10/n),x0=-(n-1)*sp/2,F=[],vals={},V=[3,4,5,2,6,7,8,9];let vi=0,uid=0;
+ const used=[];post.forEach(t=>{if(/^[A-Za-z]/.test(t)&&!(t in vals)){vals[t]=V[vi++%8];used.push(t+'='+vals[t])}});
+ let vs=[];const f=v=>String(+v.toFixed(4));
+ const snap=(cur,cap)=>{const it=[];
+  post.forEach((t,i)=>it.push({id:'p'+i,label:t,color:i==cur?CY:CD,x:x0+i*sp,y:3.2,s:.7}));
+  vs.forEach((v,k)=>it.push({id:v.id,label:f(v.v),color:v.c,x:(k-(vs.length-1)/2)*1.4,y:-1,s:.95,fx:v.fx,fy:3.2}));
+  return{ph:'2 · Postfix evaluation',items:it,cap,info:`Values : ${used.join('  ')}\nStack  : [ ${vs.map(v=>f(v.v)).join(' ')} ]`,w:Math.max(5,vs.length*.7+2,n*sp/2+1)}};
+ F.push(snap(-1,'Each variable gets a value. Numbers push onto the value stack; an operator pops its operands and pushes the result.'));
+ for(let i=0;i<n;i++){const t=post[i],fx=x0+i*sp;let cap;
+  if(/^\d+$/.test(t)){vs.push({id:'v'+uid++,v:+t,c:CB,fx});cap=`Push ${t}`}
+  else if(/^[A-Za-z]/.test(t)){vs.push({id:'v'+uid++,v:vals[t],c:CB,fx});cap=`Push ${t} = ${vals[t]}`}
+  else if(t=='~'){const a=vs.pop();vs.push({id:'v'+uid++,v:0-a.v,c:CG,fx});cap=`Negate ${f(a.v)} → ${f(0-a.v)}`}
+  else{const b=vs.pop(),a=vs.pop();let r;
+   if((t=='/'||t=='%')&&b.v==0){F.push({...snap(i,`Math error: ${t=='/'?'division':'modulo'} by zero (${f(a.v)} ${t} 0). Evaluation stops.`),bad:1});return F}
+   r=t=='+'?a.v+b.v:t=='-'?a.v-b.v:t=='*'?a.v*b.v:t=='/'?a.v/b.v:t=='%'?a.v%b.v:Math.pow(a.v,b.v);if(r==0)r=0;
+   vs.push({id:'v'+uid++,v:r,c:CG,fx});cap=`${f(a.v)} ${t} ${f(b.v)} = ${f(r)}`}
+  F.push(snap(i,cap));}
+ F.push(snap(-1,`Result = ${f(vs[0].v)}`));return F;
+}
+
+function treeFrames(post){
+ const ns=[],sk=[];
+ post.forEach((x,i)=>{const n={x,id:'n'+i};
+  if(x=='~')n.l=sk.pop();else if(x.length==1&&isOp(x)){n.r=sk.pop();n.l=sk.pop()}
+  sk.push(n);ns.push(n)});
+ const root=sk[0];let c=0,md=0;
+ (function L(n,d){if(n.l)L(n.l,d+1);n.ix=c++;n.d=d;md=Math.max(md,d);if(n.r)L(n.r,d+1)})(root,0);
+ const sp=Math.min(1.3,11/c),dh=Math.min(1.5,6/(md+1)),F=[];
+ ns.forEach(n=>{n.px=(n.ix-(c-1)/2)*sp;n.py=2.4-n.d*dh;n.col=/^[A-Za-z0-9]/.test(n.x)?CB:CO});
+ const edges=k=>{const e=[];ns.slice(0,k).forEach(n=>{if(n.l)e.push([n.id,n.l.id]);if(n.r)e.push([n.id,n.r.id])});return e};
+ const snap=(k,colorOf,cap,info)=>({ph:'3 · Expression tree and traversals',items:ns.slice(0,k).map(n=>({id:n.id,label:n.x,color:colorOf(n),x:n.px,y:n.py,s:.85,fx:n.px,fy:4.6})),edges:edges(k),cap,info,w:c*sp/2+1.5});
+ ns.forEach((n,j)=>F.push(snap(j+1,m=>m==n?CY:m.col,`Read '${n.x}' from the postfix: ${/^[A-Za-z0-9]/.test(n.x)?'leaf node':n.x=='~'?'operator node with one child':'operator node, children = last two nodes'}`,'')));
+ const pre=n=>[n].concat(n.l?pre(n.l):[],n.r?pre(n.r):[]);
+ const ino=n=>n.x=='~'&&!n.r?[n].concat(ino(n.l)):[].concat(n.l?ino(n.l):[],[n],n.r?ino(n.r):[]);
+ const pos=n=>[].concat(n.l?pos(n.l):[],n.r?pos(n.r):[],[n]);
+ [['Preorder',pre],['Inorder',ino],['Postorder',pos]].forEach(([nm,fn])=>{
+  const seq=fn(root);
+  seq.forEach((n,k)=>F.push(snap(ns.length,m=>m==n?CY:seq.slice(0,k).includes(m)?CG:CD,`${nm} traversal: visit '${n.x}'`,`${nm}: ${seq.slice(0,k+1).map(m=>m.x).join(' ')}`)));
+ });
+ F.push(snap(ns.length,m=>m.col,`Prefix expression (preorder): ${pre(root).map(m=>m.x).join(' ')}`,`Postfix: ${post.join(' ')}\nPrefix : ${pre(root).map(m=>m.x).join(' ')}`));
+ return F;
+}
+
+/* ---------- three.js scene ---------- */
+const cv=$('c'),R=new THREE.WebGLRenderer({canvas:cv,antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x0a1220);sc.fog=new THREE.Fog(0x0a1220,18,40);
+const cam=new THREE.PerspectiveCamera(50,1,.1,100);cam.position.set(0,.8,13);
+sc.add(new THREE.AmbientLight(0xffffff,.75));const dl=new THREE.DirectionalLight(0xffffff,.8);dl.position.set(4,9,10);sc.add(dl);
+const world=new THREE.Group();sc.add(world);
+const floor=new THREE.GridHelper(40,40,0x26365a,0x15213d);floor.position.y=-4.4;sc.add(floor);
+const geo=new THREE.BoxGeometry(1,1,1),lineMat=new THREE.LineBasicMaterial({color:0x9fb4e8});
+let meshes={},lines=[],camZ=13,yaw=0,pitch=0;
+function tex(label,color){const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');
+ g.fillStyle=color;g.fillRect(0,0,128,128);g.strokeStyle='rgba(255,255,255,.4)';g.lineWidth=6;g.strokeRect(3,3,122,122);
+ g.fillStyle=color==CY?'#14110a':'#fff';g.font=`700 ${label.length>3?34:label.length>1?52:84}px sans-serif`;g.textAlign='center';g.textBaseline='middle';g.fillText(label,64,68);
+ return new THREE.CanvasTexture(c)}
+function apply(f,snap){
+ const seen=new Set();
+ f.items.forEach(it=>{seen.add(it.id);const key=it.label+it.color;let m=meshes[it.id];
+  if(!m||m.userData.key!=key){const o=m,nm=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({map:tex(it.label,it.color),roughness:.45,metalness:.1}));
+   if(o){nm.position.copy(o.position);nm.scale.copy(o.scale);world.remove(o);o.material.map.dispose();o.material.dispose()}
+   else{nm.position.set(it.fx!==undefined?it.fx:it.x,it.fy!==undefined?it.fy:it.y,0);nm.scale.setScalar(.01)}
+   nm.userData.key=key;world.add(nm);m=meshes[it.id]=nm}
+  m.userData.t=new THREE.Vector3(it.x,it.y,0);m.userData.s=it.s||.8;if(snap){m.position.copy(m.userData.t);m.scale.setScalar(m.userData.s)}});
+ for(const id in meshes)if(!seen.has(id)){if(snap){const o=meshes[id];world.remove(o);o.material.map.dispose();o.material.dispose();delete meshes[id]}else meshes[id].userData.s=0}
+ lines.forEach(l=>{world.remove(l);l.geometry.dispose()});
+ lines=(f.edges||[]).map(([a,b])=>{const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3()]),lineMat);l.userData=[a,b];world.add(l);return l});
+ const th=Math.tan(25*Math.PI/180);camZ=Math.max(10.5,(f.w||6)/(th*cam.aspect)+2.5);if(snap)cam.position.z=camZ;
+}
+function resize(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()}
+addEventListener('resize',()=>{resize();if(F[idx])apply(F[idx])});resize();
+let drag=null;cv.addEventListener('pointerdown',e=>{drag=[e.clientX,e.clientY,yaw,pitch];cv.setPointerCapture(e.pointerId)});
+cv.addEventListener('pointermove',e=>{if(drag){yaw=drag[2]+(e.clientX-drag[0])*.005;pitch=Math.max(-.5,Math.min(.6,drag[3]+(e.clientY-drag[1])*.004))}});
+cv.addEventListener('pointerup',()=>drag=null);
+const rm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function loop(t){requestAnimationFrame(loop);
+ for(const id in meshes){const m=meshes[id],u=m.userData;m.position.lerp(u.t,.12);const s=m.scale.x+(u.s-m.scale.x)*.14;m.scale.setScalar(s);
+  if(u.s==0&&s<.03){world.remove(m);m.material.map.dispose();m.material.dispose();delete meshes[id]}}
+ lines.forEach(l=>{const a=meshes[l.userData[0]],b=meshes[l.userData[1]];if(a&&b){const p=l.geometry.attributes.position;p.setXYZ(0,a.position.x,a.position.y,0);p.setXYZ(1,b.position.x,b.position.y,0);p.needsUpdate=true}});
+ world.rotation.y=yaw+(rm?0:Math.sin(t*.00035)*.3);world.rotation.x=pitch-.1;
+ cam.position.z+=(camZ-cam.position.z)*.06;cam.lookAt(0,.2,0);R.render(sc,cam)}
+requestAnimationFrame(loop);
+
+/* ---------- player ---------- */
+let F=[],idx=0,playing=true,timer=null;
+function show(i,snap){idx=Math.max(0,Math.min(F.length-1,i));const f=F[idx];apply(f,snap);
+ $('ph').textContent=f.ph;$('cap').textContent=f.cap;$('cap').style.color=f.bad?'var(--bad)':'';
+ $('inf').textContent=f.info||'';$('sl').value=idx}
+function tick(){clearTimeout(timer);if(!playing)return;
+ if(idx>=F.length-1){playing=false;$('pl').textContent='Replay';return}
+ timer=setTimeout(()=>{show(idx+1);tick()},1500*$('sp').value)}
+function setPlay(p){playing=p;$('pl').textContent=p?'Pause':(idx>=F.length-1?'Replay':'Play');tick()}
+function build(){
+ const s=$('ex').value,r=parse(s),e=$('err');
+ if(r.err){e.style.display='block';e.textContent=`${s}\n${' '.repeat(r.pos)}^\nInvalid: ${r.err}`;
+  F=[{ph:'Expression is INVALID',items:[],cap:'Fix the expression at the caret and try again. Nothing is converted.',info:''}];$('sl').max=0;show(0);playing=false;$('pl').textContent='Play';return}
+ e.style.display='none';
+ const c=convFrames(r.toks);F=[...c.F,...evalFrames(c.post),...treeFrames(c.post)];
+ $('sl').max=F.length-1;idx=0;show(0,true);setPlay(true)}
+$('go').onclick=build;$('ex').addEventListener('keydown',e=>{if(e.key=='Enter')build()});
+document.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>{$('ex').value=b.dataset.e;build()});
+$('pl').onclick=()=>{if(idx>=F.length-1&&!playing){show(0)}setPlay(!playing)};
+$('nx').onclick=()=>{setPlay(false);show(idx+1)};$('pv').onclick=()=>{setPlay(false);show(idx-1)};
+$('rs').onclick=()=>{show(0,true);setPlay(true)};$('sl').oninput=e=>{setPlay(false);show(+e.target.value)};
+build();
+</script></body></html>
